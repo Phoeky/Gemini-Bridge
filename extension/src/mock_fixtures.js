@@ -247,7 +247,7 @@ function buildScenarioState(scenarioId) {
       dashboard: {
         service: { state: "ready", version: "0.1.0", port: 47645 },
         registry: "ready",
-        capabilities: { command: true, workspaceAdd: true, workspaceRemove: true, pathReveal: true },
+        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
         projects: [],
         plugins: [],
         enforcement: "active",
@@ -268,7 +268,7 @@ function buildScenarioState(scenarioId) {
       dashboard: {
         service: { state: "ready", version: "0.1.0", port: 47645 },
         registry: "ready",
-        capabilities: { command: true, workspaceAdd: true, workspaceRemove: true, pathReveal: true },
+        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
         projects: [baseProjects[0]],
         plugins: [],
         enforcement: "active",
@@ -415,7 +415,7 @@ function buildScenarioState(scenarioId) {
     dashboard: {
       service: { state: "ready", version: "0.1.0", port: 47645 },
       registry: "ready",
-      capabilities: { command: true, workspaceAdd: true, workspaceRemove: true, pathReveal: true },
+      capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
       projects: baseProjects,
       plugins: installedPlugins,
       enforcement: "active",
@@ -714,6 +714,13 @@ export class MockWorkbenchBackend {
     const nextOffset = offset + slice.length;
     const nextCursor = nextOffset < this.state.activities.length ? String(nextOffset) : null;
     return { items: clone(slice), nextCursor };
+  }
+
+  async pickWorkspaceDirectory(initialPath = "") {
+    await new Promise((r) => setTimeout(r, 120));
+    this._checkTransport();
+    const cleaned = String(initialPath ?? "").trim();
+    return { path: cleaned || "/workspace/picked-project", cancelled: false };
   }
 
   async addWorkspace(rawPath, rawName = "", makeDefault = false) {

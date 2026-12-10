@@ -5,6 +5,7 @@ import {
   addWorkspace,
   cancelNote,
   chatTicket,
+  pickWorkspaceDirectory,
   removeWorkspace,
   resolveFileCard,
   revealFileCard,
@@ -215,6 +216,8 @@ async function handleOperation(message, sender) {
       return resolveFileCard(message.fileRef, message.chatPath);
     case "fileCards.reveal":
       return revealFileCard(message.fileRef, message.chatPath);
+    case "projects.pick":
+      return pickWorkspaceDirectory(message.initialPath ?? "");
     case "projects.add":
       return addWorkspace(message.path, message.name, message.makeDefault);
     case "projects.remove":

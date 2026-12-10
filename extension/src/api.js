@@ -145,6 +145,9 @@ export const resolveFileCard = (fileRef, chatPath) =>
 export const revealFileCard = (fileRef, chatPath) =>
   request("fileCards.reveal", { fileRef, chatPath });
 
+export const pickWorkspaceDirectory = (initialPath = "") =>
+  request("projects.pick", initialPath ? { initialPath } : {});
+
 export const addWorkspace = (path, name = "", makeDefault = false) =>
   request("projects.add", { path, name, makeDefault });
 

@@ -71,6 +71,11 @@ export async function revealPath(path, projectId = null) {
   return realApi.revealPath(path, projectId);
 }
 
+export async function pickWorkspaceDirectory(initialPath = "") {
+  if (!IS_LIVE) return (await ensureMock()).pickWorkspaceDirectory(initialPath);
+  return realApi.pickWorkspaceDirectory(initialPath);
+}
+
 export async function addWorkspace(path, name = "", makeDefault = false) {
   if (!IS_LIVE) return (await ensureMock()).addWorkspace(path, name, makeDefault);
   return realApi.addWorkspace(path, name, makeDefault);

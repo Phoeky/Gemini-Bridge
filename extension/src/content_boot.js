@@ -114,6 +114,12 @@
       }
       return sendOp("fileCards.reveal", { fileRef, chatPath });
     },
+    pickWorkspaceDirectory: async (initialPath = "") => {
+      if (!navigator.userActivation?.isActive) {
+        throw Object.assign(new Error("请点击浏览按钮选择本机文件夹。"), { code: "invalid_request" });
+      }
+      return sendOp("projects.pick", initialPath ? { initialPath } : {});
+    },
     addWorkspace: (path, name = "", makeDefault = false) => sendOp("projects.add", { path, name, makeDefault }),
     removeWorkspace: (projectId) => sendOp("projects.remove", { projectId }),
     getDashboard: () => sendOp("dashboard.get"),

@@ -12,7 +12,7 @@ from .i18n import save_ui_lang_pref, t, ui_language_payload
 from .settings import read_json, state_dir
 
 from .workspace_admin import WorkspaceError, native_add, native_remove, native_workspace_request
-from .path_reveal import RevealError, desktop_available, show_target
+from .path_reveal import RevealError, desktop_available, pick_directory, picker_available, show_target
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
@@ -46,6 +46,7 @@ def dashboard(directory, store, instance, service):
             store.catalog(instance) if store else read_json(directory / "projects.json", {"projects": {}, "default": None})
         )
         capabilities = dict(data.get("capabilities", {}), workspaceAdd=bool(data.get("workspaceEndpoint")),
+                            workspacePick=bool(data.get("workspaceEndpoint")) and picker_available(),
                             workspaceRemove=bool(data.get("workspaceEndpoint")),
                             pathReveal=bool(data.get("revealSupported")) and desktop_available(),
                             fileCards=bool(data.get("fileCardsSupported")) and desktop_available()) if store else {}
@@ -93,6 +94,7 @@ def dispatch(request, directory=None):
             return error("version", t("native.version", directory=directory))
         fields = {
             "dashboard.get": set(),
+            "projects.pick": set(),
             "projects.add": {"path"},
             "projects.remove": {"projectId"},
             "path.reveal": {"path"},
@@ -114,6 +116,8 @@ def dispatch(request, directory=None):
             return error("unsupported", t("native.unsupported", directory=directory))
         if op == "path.reveal" and "projectId" in request:
             fields[op].add("projectId")
+        if op == "projects.pick" and "initialPath" in request:
+            fields[op].add("initialPath")
         if op == "projects.add":
             fields[op] |= set(request) & {"name", "makeDefault"}
         if op == "notes.enqueue":
@@ -171,6 +175,8 @@ def dispatch(request, directory=None):
             message = {"op": op, "path": request["path"], "projectId": request.get("projectId")}
             target = native_workspace_request(catalog, message, directory=directory)
             data = show_target(target, directory=directory)
+        elif op == "projects.pick":
+            data = pick_directory(request.get("initialPath"), directory=directory)
         elif op == "projects.add":
             data = native_add(store.catalog(instance), request, directory=directory)
         elif op == "projects.remove":

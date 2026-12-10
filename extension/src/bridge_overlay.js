@@ -1371,6 +1371,7 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 
 .gb-switch-info { min-width: 0; }
 .gb-switch-title { font-size: 12.5px; font-weight: 540; color: var(--ink); }
+.gb-switch-detail { margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--ink-muted); overflow-wrap: anywhere; }
 
 .gb-risk-tip {
   padding: 10px 12px;
@@ -1618,6 +1619,40 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   font-size: 11.5px;
   font-weight: 560;
   color: var(--ink-sec);
+}
+.gb-ws-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gb-ws-path-row .gb-ws-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gb-ws-browse-btn {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 12px/1 var(--sans);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.gb-ws-browse-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--cobalt) 48%, var(--border-strong));
+  color: var(--cobalt-hi);
+}
+.gb-ws-browse-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .gb-ws-input {
   width: 100%;
@@ -5078,6 +5113,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
+    unmatchedConsentSources: "",
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -5162,6 +5198,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   }
 
   function setConnectorName(nextName) {
+    const previousName = effectiveConnectorName();
     const raw = normalizeConnectorName(nextName);
     const cleaned = isNonConnectorMenuText(raw) ? "" : raw;
     state.connectorName = cleaned;
@@ -5173,6 +5210,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         localStorage.setItem("gemini_bridge_connector_name", cleaned);
       } catch {}
     }
+    if (effectiveConnectorName() !== previousName) scanWebConsent();
   }
 
   let unsubConnectorStorage = null;
@@ -6075,6 +6113,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(dash?.capabilities?.workspaceAdd) && typeof transport.addWorkspace === "function";
   }
 
+  function canPickWorkspaceDirectory(dash = state.dashboard) {
+    return Boolean(dash?.capabilities?.workspacePick) && typeof transport.pickWorkspaceDirectory === "function";
+  }
+
   function canRemoveWorkspace(dash = state.dashboard) {
     return Boolean(dash?.capabilities?.workspaceRemove) && typeof transport.removeWorkspace === "function";
   }
@@ -6091,14 +6133,42 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       name: "",
       makeDefault: (dash?.projects?.length ?? 0) === 0,
       submitting: false,
+      picking: false,
       error: "",
     };
     renderAll();
   }
 
+  async function pickWorkspaceDirectory() {
+    const form = state.workspaceAddForm;
+    if (!form || form.submitting || form.picking) return;
+    if (!canPickWorkspaceDirectory(state.dashboard)) return;
+    form.picking = true;
+    form.error = "";
+    renderTop();
+    try {
+      const result = await transport.pickWorkspaceDirectory(String(form.path ?? "").trim());
+      if (destroyed || !state.workspaceAddForm) return;
+      state.workspaceAddForm.picking = false;
+      const picked = typeof result?.path === "string" ? result.path.trim() : "";
+      if (!result?.cancelled && picked) {
+        state.workspaceAddForm.path = picked;
+        state.workspaceAddForm.error = "";
+      }
+      renderTop();
+    } catch (err) {
+      if (destroyed) return;
+      if (state.workspaceAddForm) {
+        state.workspaceAddForm.picking = false;
+        state.workspaceAddForm.error = err?.message || tr("overlay.wsPickFailed");
+        renderTop();
+      }
+    }
+  }
+
   async function submitWorkspaceAdd() {
     const form = state.workspaceAddForm;
-    if (!form || form.submitting) return;
+    if (!form || form.submitting || form.picking) return;
     if (typeof transport.addWorkspace !== "function") {
       form.error = tr("overlay.wsAddUnsupported");
       renderTop();
@@ -7758,6 +7828,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       })
     );
 
+    const busy = Boolean(formState.submitting || formState.picking);
+
     const pathInput = document.createElement("input");
     pathInput.type = "text";
     pathInput.className = "gb-ws-input";
@@ -7767,7 +7839,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     pathInput.setAttribute("spellcheck", "false");
     pathInput.placeholder = sampleProjectPath(win);
     pathInput.value = formState.path || "";
-    pathInput.disabled = Boolean(formState.submitting);
+    pathInput.disabled = busy;
 
     const nameInput = document.createElement("input");
     nameInput.type = "text";
@@ -7778,13 +7850,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     nameInput.setAttribute("spellcheck", "false");
     nameInput.placeholder = tr("overlay.wsNamePlaceholder");
     nameInput.value = formState.name || "";
-    nameInput.disabled = Boolean(formState.submitting);
+    nameInput.disabled = busy;
 
     const defCheckbox = document.createElement("input");
     defCheckbox.type = "checkbox";
     defCheckbox.setAttribute("data-field", "workspace-default");
     defCheckbox.checked = Boolean(formState.makeDefault);
-    defCheckbox.disabled = Boolean(formState.submitting);
+    defCheckbox.disabled = busy;
 
     const defLabel = el(
       "label",
@@ -7795,11 +7867,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const cancelBtn = el("button", {
       type: "button",
       class: "gb-btn-ghost",
-      disabled: Boolean(formState.submitting),
+      disabled: busy,
       text: tr("overlay.cancel"),
     });
     cancelBtn.addEventListener("click", () => {
-      if (state.workspaceAddForm?.submitting) return;
+      if (state.workspaceAddForm?.submitting || state.workspaceAddForm?.picking) return;
       state.workspaceAddForm = null;
       renderAll();
     });
@@ -7808,7 +7880,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       type: "submit",
       class: "gb-btn-primary",
       "data-action": "submit-workspace-add",
-      disabled: Boolean(formState.submitting) || !String(formState.path || "").trim(),
+      disabled: busy || !String(formState.path || "").trim(),
       text: formState.submitting ? tr("overlay.wsAdding") : tr("overlay.wsAddTitle"),
     });
 
@@ -7816,7 +7888,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (ev.key === "Escape") {
         ev.preventDefault();
         ev.stopPropagation();
-        if (!state.workspaceAddForm?.submitting) {
+        if (!state.workspaceAddForm?.submitting && !state.workspaceAddForm?.picking) {
           state.workspaceAddForm = null;
           renderAll();
         }
@@ -7827,7 +7899,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     pathInput.addEventListener("input", () => {
       formState.path = pathInput.value;
-      submitBtn.disabled = Boolean(formState.submitting) || !String(formState.path || "").trim();
+      submitBtn.disabled = Boolean(formState.submitting || formState.picking) || !String(formState.path || "").trim();
     });
     pathInput.addEventListener("keydown", handleFieldKeyDown);
 
@@ -7847,10 +7919,27 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       submitWorkspaceAdd();
     });
 
+    let pathControl = pathInput;
+    if (canPickWorkspaceDirectory(state.dashboard)) {
+      const browseBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "gb-ws-browse-btn",
+          "data-action": "pick-workspace-dir",
+          title: tr("overlay.wsBrowseTitle"),
+          disabled: busy,
+        },
+        [svgIcon("folder", 13), el("span", { text: formState.picking ? tr("overlay.wsBrowsing") : tr("overlay.wsBrowse") })]
+      );
+      browseBtn.addEventListener("click", () => pickWorkspaceDirectory());
+      pathControl = el("div", { class: "gb-ws-path-row" }, [pathInput, browseBtn]);
+    }
+
     form.append(
-      el("label", { class: "gb-ws-field" }, [
+      el("div", { class: "gb-ws-field" }, [
         el("span", { class: "gb-ws-label", text: tr("overlay.wsPathLabel") }),
-        pathInput,
+        pathControl,
       ]),
       el("label", { class: "gb-ws-field" }, [
         el("span", { class: "gb-ws-label", text: tr("overlay.wsNameLabel") }),
@@ -8437,6 +8526,15 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               ]),
               el("div", { class: "gb-switch-info" }, [
                 el("div", { class: "gb-switch-title", text: tr("overlay.skipWebLabel") }),
+                state.unmatchedConsentSources
+                  ? el("div", {
+                      class: "gb-switch-detail",
+                      text: tr("overlay.skipWebUnmatched", {
+                        name: effectiveConnectorName(),
+                        apps: state.unmatchedConsentSources,
+                      }),
+                    })
+                  : null,
               ]),
             ]),
             skipToggle,
@@ -10152,12 +10250,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const now = Date.now();
     const COOLDOWN_MS = 500;
     const remaining = [];
+    const unmatchedSources = new Set();
     const prevSig = state.detectedConsentCards.map((c) => c.fingerprint).join("|");
     const prevCount = state.detectedConsentCards.length;
     for (const card of cards) {
-      if (!isBridgeConsentCard(card, allowedConsentSources, { bridgeOrigin })) continue;
       const hostEl = card.hideEl || card.cardEl;
       if (state.handledCardEls.has(card.cardEl) || (hostEl && state.handledCardEls.has(hostEl))) continue;
+      if (!isBridgeConsentCard(card, allowedConsentSources, { bridgeOrigin })) {
+        if (state.skipWebConsent && card.isGemBanner && card.source && !GEM_BANNER_CMD_SOURCES.has(normalizeConsentSource(card.source))) {
+          unmatchedSources.add(card.source);
+        }
+        continue;
+      }
       const lastHandledAt = state.handledFingerprints.get(card.fingerprint) ?? 0;
       const recentlyHandled = now - lastHandledAt < COOLDOWN_MS;
       if (state.skipWebConsent && !recentlyHandled) {
@@ -10173,12 +10277,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       remaining.push(card);
     }
     const nextSig = remaining.map((c) => c.fingerprint).join("|");
+    const unmatched = [...unmatchedSources].join(" · ");
+    const unmatchedChanged = unmatched !== state.unmatchedConsentSources;
+    state.unmatchedConsentSources = unmatched;
     state.detectedConsentCards = remaining;
     syncHijackedCards(remaining);
     if (remaining.length > prevCount) state.webCardMinimized = false;
     if (nextSig !== prevSig) {
       renderTop();
       renderBottom();
+    } else if (unmatchedChanged && state.drawerTab === "settings") {
+      renderTop();
     }
   }
 
@@ -10695,6 +10804,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         proj: state.selectedProjectId,
         projs: (state.dashboard?.projects ?? []).map((p) => `${p.id}:${p.isDefault ? 1 : 0}`),
         wsAdd: Boolean(state.dashboard?.capabilities?.workspaceAdd),
+        wsPick: Boolean(state.dashboard?.capabilities?.workspacePick),
         pathReveal: Boolean(state.dashboard?.capabilities?.pathReveal),
         rev: state.policyRevision,
         conns: state.dashboard?.connections?.length ?? 0,
@@ -10748,7 +10858,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         state.projectMenuOpen = false;
         renderTop();
       } else if (state.workspaceAddForm) {
-        if (!state.workspaceAddForm.submitting) {
+        if (!state.workspaceAddForm.submitting && !state.workspaceAddForm.picking) {
           state.workspaceAddForm = null;
           renderAll();
         }

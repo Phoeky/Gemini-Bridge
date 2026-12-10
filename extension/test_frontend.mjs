@@ -1274,7 +1274,10 @@ function makeDoc(...cards) {
   let dashCalls = 0;
   let savePolicyCalls = 0;
   let workspaceAddEnabled = true;
+  let workspacePickEnabled = true;
   let workspaceRemoveEnabled = true;
+  const pickCalls = [];
+  let nextPickReply = { path: "/workspace/picked-from-dialog", cancelled: false };
   const addCalls = [];
   const removeCalls = [];
 
@@ -1289,6 +1292,7 @@ function makeDoc(...cards) {
         capabilities: {
           command: true,
           workspaceAdd: workspaceAddEnabled,
+          workspacePick: workspacePickEnabled,
           workspaceRemove: workspaceRemoveEnabled,
         },
         projects: projects.map((p) => ({ ...p })),
@@ -1320,6 +1324,11 @@ function makeDoc(...cards) {
     saveProjectPolicy: async () => {
       savePolicyCalls += 1;
       return { revision: 2 };
+    },
+    pickWorkspaceDirectory: async (initialPath = "") => {
+      pickCalls.push(initialPath);
+      if (nextPickReply instanceof Error) throw nextPickReply;
+      return nextPickReply;
     },
     addWorkspace: async (rawPath, rawName = "", makeDefault = false) => {
       addCalls.push({ path: rawPath, name: rawName, makeDefault });
@@ -1501,6 +1510,23 @@ function makeDoc(...cards) {
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(projects.find((p) => p.id === "video-kit")?.isDefault, true, "同目录重复添加且 makeDefault:true 应设为默认工作区");
   assert.equal(savePolicyCalls, 0, "全流程均未自动授予任何权限");
+
+  // 7C-2. 工作区目录浏览按钮（Native Host 选文件夹回填 + 取消保留原值 + 无能力时隐藏）
+  top0._shadow.querySelector(".gb-proj-trigger").click();
+  top0._shadow.querySelector('[data-action="open-workspace-add"]').click();
+  const browseBtn0 = top0._shadow.querySelector('[data-action="pick-workspace-dir"]');
+  assert.ok(browseBtn0, "支持 workspacePick 时应在路径旁显示「浏览…」按钮");
+  nextPickReply = { path: "/workspace/picked-app", cancelled: false };
+  browseBtn0.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pickCalls.length, 1);
+  assert.equal(top0._shadow.querySelector('[data-field="workspace-path"]')?.value, "/workspace/picked-app", "选中文件夹后应回填路径输入框");
+  assert.equal(Boolean(top0._shadow.querySelector('[data-action="submit-workspace-add"]')?.disabled), false, "回填路径后提交按钮应变为可用");
+
+  nextPickReply = { path: null, cancelled: true };
+  top0._shadow.querySelector('[data-action="pick-workspace-dir"]').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(top0._shadow.querySelector('[data-field="workspace-path"]')?.value, "/workspace/picked-app", "取消选择时应保留已有路径");
   ov0.destroy();
 
   // 7D. 旧宿主不支持 capabilities.workspaceAdd / workspaceRemove 时自动降级（单工作区静态标签，不渲染无效添加/移除按钮）
@@ -2174,6 +2200,7 @@ function makeDoc(...cards) {
   );
 
   const clickedBridge = [];
+  const clickedRenamed = [];
   const clickedOther = [];
   const clickedSourceless = [];
   const consentCard = new MockElement("remy-confirmation-card-v2", { "data-preview-consent-card": "1" });
@@ -2186,6 +2213,16 @@ function makeDoc(...cards) {
     b.addEventListener("click", () => clickedBridge.push(b.textContent));
   }
   consentCard.append(heading, tip, bOnce, bAlways, bDeny);
+
+  const renamedCard = new MockElement("section", { class: "gem-banner-container" });
+  const renamedTitle = new MockElement("div", { "data-test-id": "gem-banner-title-slot" });
+  const renamedDescription = new MockElement("div", { "data-test-id": "gem-banner-description-slot" });
+  const renamedAlways = makeBtn("始终允许");
+  renamedAlways.addEventListener("click", () => clickedRenamed.push(renamedAlways.textContent));
+  renamedTitle.append(new MockElement("h3", {}, "Example Local Bridge Next"));
+  renamedDescription.append(new MockElement("div", { role: "button" }, "要允许 Gemini 使用“git exec”吗？"),
+    makeBtn("不允许"), makeBtn("允许一次"), renamedAlways);
+  renamedCard.append(renamedTitle, renamedDescription);
 
   const otherCard = new MockElement("remy-confirmation-card-v2", { "data-preview-consent-card": "1" });
   const otherHead = new MockElement("h3", {}, "测试日历");
@@ -2240,10 +2277,11 @@ function makeDoc(...cards) {
   const composer = new MockElement("div", { "data-gemini-bridge-composer": "1" });
   composer._rect = { left: 320, top: 760, width: 760, height: 84, right: 1080, bottom: 844 };
 
-  const doc = makeDoc(consentCard, otherCard, sourcelessCard, userTurn, previewUserMsg, reply, composer);
+  const doc = makeDoc(consentCard, renamedCard, otherCard, sourcelessCard, userTurn, previewUserMsg, reply, composer);
   globalThis.document = doc;
 
   const revealCalls = [];
+  const savedConnectorNames = [];
   let allowFailOnce = false;
   const mockDash = {
     service: { state: "ready", version: "0.1.1", port: 47645, origin: "https://example.invalid" },
@@ -2288,6 +2326,7 @@ function makeDoc(...cards) {
     decideApproval: async () => ({}),
     getSkipWebConsent: async () => true,
     setSkipWebConsent: async () => {},
+    setConnectorName: async (name) => { savedConnectorNames.push(name); },
     revealPath: async (targetPath, projectId) => {
       revealCalls.push({ path: targetPath, projectId });
       if (allowFailOnce) {
@@ -2308,6 +2347,19 @@ function makeDoc(...cards) {
   assert.equal(otherCard.getAttribute("data-gb-hijacked"), null, "其他云端应用的确认卡必须原样留在网页，不得被 Bridge 隐藏接管");
   assert.deepEqual(clickedSourceless, [], "无明确来源标题、仅正文提及连接名的确认卡绝不能被自动放行");
   assert.equal(sourcelessCard.getAttribute("data-gb-hijacked"), null, "无明确来源标题的确认卡必须原样留在网页保留手动确认");
+
+  assert.deepEqual(clickedRenamed, [], "连接名称仍为旧名称时，相似名称的卡片必须保留网页确认");
+  overlay.openDrawer("settings");
+  const settingsShadow = doc.querySelector('[data-gemini-bridge-host="top"]')._shadow;
+  assert.ok(settingsShadow.querySelector(".gb-switch-detail")?.textContent.includes("Example Local Bridge Next"),
+    "已开启自动跳过时应指出当前未匹配的应用名称");
+  settingsShadow.querySelector(".gb-more-toggle").click();
+  settingsShadow.querySelector('[data-field="connector-name"]').value = "Example Local Bridge Next";
+  settingsShadow.querySelector('[data-action="save-connector-name"]').click();
+  assert.deepEqual(savedConnectorNames, ["Example Local Bridge Next"]);
+  assert.deepEqual(clickedRenamed, ["始终允许"], "保存当前卡片的完整名称后，应立即重扫，无需刷新页面");
+  assert.equal(settingsShadow.querySelector(".gb-switch-detail"), null, "处理后应清除未匹配提示");
+  assert.deepEqual(clickedOther, []);
 
   // 9C：extractRevealableLocalPath 规则覆盖
   const projects = [{ id: "custom", path: "/srv-custom/proj" }];
