@@ -279,8 +279,11 @@ fi
 
 if [[ -n "$UV_BIN" ]]; then
     if [[ ! -x "$VENV/bin/python" ]]; then
-        log "Creating isolated Python environment via uv..."
-        "$UV_BIN" venv --python ">=3.11" "$VENV"
+        log "Creating isolated Python environment (3.11-3.13) via uv..."
+        if ! "$UV_BIN" venv --python ">=3.11,<3.14" "$VENV"; then
+            warn "Python 3.11-3.13 unavailable via uv; retrying with >=3.11..."
+            "$UV_BIN" venv --python ">=3.11" "$VENV"
+        fi
     fi
 else
     PY_BIN="${PYTHON:-python3}"

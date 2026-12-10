@@ -123,12 +123,17 @@ function Get-ChromeExtensionIdFromManifest([string]$ManifestPath) {
     }
 }
 
-function Test-ValidPython311([string]$ExePath) {
+function Test-ValidPythonRange([string]$ExePath, [bool]$RequireUnder314 = $false) {
     if ([string]::IsNullOrWhiteSpace($ExePath)) { return $false }
     if (!(Test-Path -LiteralPath $ExePath)) { return $false }
     if ($ExePath -match '\\WindowsApps\\python(\d+(\.\d+)?)?\.exe$') { return $false }
+    $expr = if ($RequireUnder314) {
+        'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)'
+    } else {
+        'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+    }
     try {
-        & $ExePath -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>$null
+        & $ExePath -c $expr 2>$null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
@@ -137,21 +142,29 @@ function Test-ValidPython311([string]$ExePath) {
 
 function Find-LocalPython311([string]$Preferred) {
     if ($Preferred) {
-        if (Test-ValidPython311 $Preferred) { return $Preferred }
+        if (Test-ValidPythonRange $Preferred $false) { return $Preferred }
         throw "Specified PythonExe is not Python 3.11+: $Preferred"
     }
+    $candidates = New-Object System.Collections.Generic.List[string]
     if (Get-Command py -ErrorAction SilentlyContinue) {
         $lines = & py --list-paths 2>$null
         foreach ($line in $lines) {
             if ($line -match '^\s*-V:([^\s]+)\s+\*?\s*(.+?\.exe)\s*$') {
                 $exe = $Matches[2].Trim()
-                if (Test-ValidPython311 $exe) { return $exe }
+                if ($exe -and ($exe -notin $candidates)) { [void]$candidates.Add($exe) }
             }
         }
     }
     $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($pyCmd -and (Test-ValidPython311 $pyCmd.Source)) {
-        return $pyCmd.Source
+    if ($pyCmd -and $pyCmd.Source -and ($pyCmd.Source -notin $candidates)) {
+        [void]$candidates.Add($pyCmd.Source)
+    }
+    # Prefer Python 3.11-3.13 first so pywebview/pythonnet prebuilt wheels resolve cleanly on Windows.
+    foreach ($exe in $candidates) {
+        if (Test-ValidPythonRange $exe $true) { return $exe }
+    }
+    foreach ($exe in $candidates) {
+        if (Test-ValidPythonRange $exe $false) { return $exe }
     }
     return $null
 }
@@ -365,12 +378,12 @@ try {
     }
     $hasFixedKey = ![string]::IsNullOrWhiteSpace($manifestChromeId)
 
-    # 3. Create isolated Python 3.11+ environment (auto-managed via uv if needed)
+    # 3. Create isolated Python 3.11-3.13 environment (auto-managed via uv if needed)
     $uvExe = if ([string]::IsNullOrWhiteSpace($PythonExe)) { Ensure-UvBinary $cliDir $tempDir } else { $null }
     if ($uvExe) {
         if (!(Test-Path -LiteralPath $venvPython)) {
-            Write-Step 'Creating isolated Python environment via uv...'
-            Invoke-Checked $uvExe @('venv', '--python', '>=3.11', $venvDir)
+            Write-Step 'Creating isolated Python environment (3.11-3.13) via uv...'
+            Invoke-Checked $uvExe @('venv', '--python', '>=3.11,<3.14', $venvDir)
         }
     } else {
         if (!(Test-Path -LiteralPath $venvPython)) {
