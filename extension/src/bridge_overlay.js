@@ -3331,7 +3331,7 @@ function normalizePolicy(raw, connectionId, project, installedPlugins = [], with
 }
 
 // 审批模式：读取放行，其余均需确认
-// 完全放开（自动放行）：全部核心、命令行、任务与已装插件权限均 allow（并同步联动自动跳过网页自带确认小卡）
+// 完全放开（自动放行）：全部核心、命令行、任务与已装插件权限均 allow（与网页确认自动跳过开关独立管控）
 function buildPresetPolicy(mode, connectionId, project, installedPlugins = [], withCommand = false) {
   const val = mode === "auto" ? "allow" : "ask";
   const tasks = {};
@@ -3677,7 +3677,13 @@ function normalizeConnectorName(value) {
 
 function isSkillFooterText(text) {
   const s = String(text ?? "").trim().toLowerCase();
-  return /^查看所有\s*skill/.test(s) || /^view all\s*skills?/.test(s) || /^see all\s*skills?/.test(s);
+  return (
+    /^查看所有\s*skill/.test(s) ||
+    /^view all\s*skills?/.test(s) ||
+    /^see all\s*skills?/.test(s) ||
+    /^(?:skills?|技能)$/.test(s) ||
+    /^(?:skills?|技能)[\s\u00a0]+(?:可重复使用的指令|reusable\s+instructions)/.test(s)
+  );
 }
 
 function isAppFooterText(text) {
@@ -3705,6 +3711,14 @@ export function parseMentionMenuItem(elNode) {
   const rawText = rawInner || aria;
   if (!rawText) return null;
 
+  // 导航型条目（链接 / 设置 / 技能管理）一律标记为页脚导航，绝不能当成可点击的连接器候选；
+  // 独立保留 isNavLink 而不混入 isSkillFooter，避免列表底部的 <a> 链接破坏 skillFooterIdx 分区锚点。
+  const isNavLink = Boolean(
+    elNode.closest?.("a[href]") ||
+      elNode.querySelector?.("a[href]") ||
+      elNode.getAttribute?.("href") ||
+      elNode.getAttribute?.("role") === "link"
+  );
   const isSkillFooter = isSkillFooterText(rawText) || isSkillFooterText(aria);
   const isAppFooter = isAppFooterText(rawText) || isAppFooterText(aria);
 
@@ -3732,7 +3746,8 @@ export function parseMentionMenuItem(elNode) {
     rawText,
     isSkillFooter,
     isAppFooter,
-    isFooterNav: isSkillFooter || isAppFooter,
+    isNavLink,
+    isFooterNav: isSkillFooter || isAppFooter || isNavLink,
   };
 }
 
@@ -4386,7 +4401,18 @@ function dispatchSafeClick(elNode) {
       elNode.dispatchEvent(new globalThis.MouseEvent("mouseup", opts));
     }
   } catch {}
-  elNode.click();
+  // 兜底：若点击目标是带 href 的跳转链接，阻止触发页面导航
+  const ownerDoc = elNode.ownerDocument || (typeof document !== "undefined" ? document : null);
+  const guard = (ev) => {
+    const a = ev?.target?.closest?.("a[href]") || (elNode.matches?.("a[href]") ? elNode : null);
+    if (a) ev.preventDefault?.();
+  };
+  ownerDoc?.addEventListener?.("click", guard, true);
+  try {
+    elNode.click();
+  } finally {
+    ownerDoc?.removeEventListener?.("click", guard, true);
+  }
 }
 
 function dismissFloatingMenus(doc) {
@@ -4670,6 +4696,8 @@ export async function activateGeminiConnector({
     ? extractConnectorMenuCandidates(doc)
     : { all: [], apps: [], customApps: [], skills: [] };
   let inserted = { method: "reused", insertedText: "" };
+  let typedFilterOnReusedAt = "";
+  let preExistingNodes = null;
   let stashedDraft = "";
   const rootEl = doc.documentElement;
   let suppressedOverlay = false;
@@ -4681,7 +4709,38 @@ export async function activateGeminiConnector({
       stashedDraft = "";
       return;
     }
-    if (inserted.insertedText) revertAtTrigger(editor, doc, inserted.insertedText);
+    if (inserted.insertedText) {
+      revertAtTrigger(editor, doc, inserted.insertedText);
+      return;
+    }
+    if (typedFilterOnReusedAt) {
+      const targetPrefix = "@" + typedFilterOnReusedAt;
+      const cur = getEditorPlainText(editor);
+      if (cur.startsWith(targetPrefix)) {
+        if (typeof doc.execCommand === "function") {
+          try {
+            moveCaretToStart(editor, doc, targetPrefix.length);
+            for (let i = 0; i < typedFilterOnReusedAt.length; i++) {
+              doc.execCommand("delete", false);
+            }
+          } catch {}
+        }
+        const afterExec = getEditorPlainText(editor);
+        if (afterExec.startsWith(targetPrefix)) {
+          const block = findFirstEditableBlock(editor) || editor;
+          const firstNode = block?.firstChild;
+          if (firstNode && firstNode.nodeType === 3) {
+            const val = String(firstNode.nodeValue || "");
+            if (val.startsWith(targetPrefix)) {
+              firstNode.nodeValue = "@" + val.slice(targetPrefix.length);
+              const inp = makeInputEvent("input", "deleteContentBackward", null);
+              if (inp) editor.dispatchEvent(inp);
+            }
+          }
+        }
+      }
+      typedFilterOnReusedAt = "";
+    }
   };
 
   try {
@@ -4694,7 +4753,7 @@ export async function activateGeminiConnector({
       }
 
       // 记录插入 '@' 前页面上已存在的常驻 menuitem/option（如上传文件/云端硬盘项），轮询时严格排除
-      const preExistingNodes = new Set(
+      preExistingNodes = new Set(
         [...doc.querySelectorAll('[role="menuitem"], [role="option"]')].filter(isElementVisibleForMention)
       );
 
@@ -4751,12 +4810,43 @@ export async function activateGeminiConnector({
     let matched = null;
     let autoDetected = false;
 
+    const findWanted = (m) =>
+      m.apps.find((it) => it.name.toLowerCase() === wantedLower) ||
+      m.all.find((it) => it.name.toLowerCase() === wantedLower) ||
+      m.customApps.find((it) => it.name.toLowerCase().includes(wantedLower)) ||
+      null;
+
     if (wantedLower) {
-      matched =
-        menu.apps.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menu.all.find((it) => it.name.toLowerCase() === wantedLower) ||
-        menu.customApps.find((it) => it.name.toLowerCase().includes(wantedLower)) ||
-        null;
+      matched = findWanted(menu);
+      // 未过滤的 @ 菜单常折叠自定义连接器：在 @ 后键入目标名称让 Gemini 过滤出对应候选
+      if (
+        !matched &&
+        editor.tagName !== "TEXTAREA" &&
+        editor.tagName !== "INPUT" &&
+        typeof doc.execCommand === "function"
+      ) {
+        try {
+          moveCaretToStart(editor, doc, 1);
+          if (doc.execCommand("insertText", false, wanted)) {
+            if (inserted.insertedText) {
+              inserted = {
+                ...inserted,
+                insertedText: "@" + wanted + inserted.insertedText.slice(1),
+              };
+            } else {
+              typedFilterOnReusedAt = wanted;
+            }
+            const filterDeadline = Date.now() + Math.min(Math.max(timeoutMs, 400), 1800);
+            const extractOpts = preExistingNodes ? { excludeNodes: preExistingNodes } : undefined;
+            while (Date.now() <= filterDeadline) {
+              await new Promise((r) => setTimeout(r, pollMs));
+              menu = extractConnectorMenuCandidates(doc, extractOpts);
+              matched = findWanted(menu);
+              if (matched) break;
+            }
+          }
+        } catch {}
+      }
     }
 
     if (!matched) {
@@ -5113,7 +5203,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 是否自动跳过网页权限确认
     skipWebConsent: false,
-    unmatchedConsentSources: "",
     // Gemini 网页 @ 菜单挂载的目标 MCP 连接名称（空字符串表示回退至 transport.defaultConnectorName）
     connectorName: "",
     connectorNameDraft: "",
@@ -7350,13 +7439,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.policyDraft = nextPolicy;
     state.policyDirty = JSON.stringify(nextPolicy) !== state.policyBaseline;
     if (dash.enforcement !== "active") {
-      setSkipWebConsent(false);
       renderAll();
       return;
     }
     const ok = await savePolicyObject(nextPolicy, tr("overlay.toastSwitchedApprove"));
     if (ok) {
-      setSkipWebConsent(false);
       renderAll();
     }
   }
@@ -7382,15 +7469,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.policyDraft = nextPolicy;
       state.policyDirty = JSON.stringify(nextPolicy) !== state.policyBaseline;
       if (dash.enforcement !== "active") {
-        // 预览态同步开启自动跳过网页自带小卡片
-        setSkipWebConsent(true);
         renderAll();
         return;
       }
       const ok = await savePolicyObject(nextPolicy);
       if (ok) {
-        // 完全放开保存成功后同步开启自动跳过网页自带小卡片
-        setSkipWebConsent(true);
         renderAll();
       }
     }
@@ -7768,7 +7851,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         class: "gb-risk-msg",
         text: isLocalAll ? tr("overlay.riskPromptLocal") : tr("overlay.riskPromptCloud"),
       }),
-      ...buildSkipWebPolicyBlocks()
+      ...(isLocalAll ? [] : buildSkipWebPolicyBlocks())
     );
 
     const checkbox = document.createElement("input");
@@ -8475,7 +8558,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           ]
         );
         autoCard.addEventListener("click", () => {
-          if (simpleMode === "auto" && state.skipWebConsent) return;
+          if (simpleMode === "auto") return;
           state.riskConfirm = { kind: "auto_all", checked: false };
           renderTop();
         });
@@ -8526,15 +8609,6 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               ]),
               el("div", { class: "gb-switch-info" }, [
                 el("div", { class: "gb-switch-title", text: tr("overlay.skipWebLabel") }),
-                state.unmatchedConsentSources
-                  ? el("div", {
-                      class: "gb-switch-detail",
-                      text: tr("overlay.skipWebUnmatched", {
-                        name: effectiveConnectorName(),
-                        apps: state.unmatchedConsentSources,
-                      }),
-                    })
-                  : null,
               ]),
             ]),
             skipToggle,
@@ -10244,50 +10318,45 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   function scanWebConsent() {
     const cards = scanGeminiConsentCards(document, topHost).filter((c) => !bottomHost.contains(c.cardEl));
 
-    // 仅处理属于当前已配置 Bridge 连接的网页确认卡，以及严格指向本机 Bridge origin 的中转命令卡；其他云端应用与陌生命令保留原生确认
+    // 开启「自动跳过网页权限确认」时彻底放开，自动跳过页面上所有确认卡（不再按连接名或命令源拦截）；
+    // 关闭时仅将当前已配置 Bridge 连接的网页确认卡接管展示到灵动岛，其他应用保留原生卡片。
     const allowedConsentSources = [effectiveConnectorName()];
     const bridgeOrigin = state.dashboard?.service?.origin || "";
     const now = Date.now();
     const COOLDOWN_MS = 500;
     const remaining = [];
-    const unmatchedSources = new Set();
     const prevSig = state.detectedConsentCards.map((c) => c.fingerprint).join("|");
     const prevCount = state.detectedConsentCards.length;
     for (const card of cards) {
       const hostEl = card.hideEl || card.cardEl;
       if (state.handledCardEls.has(card.cardEl) || (hostEl && state.handledCardEls.has(hostEl))) continue;
-      if (!isBridgeConsentCard(card, allowedConsentSources, { bridgeOrigin })) {
-        if (state.skipWebConsent && card.isGemBanner && card.source && !GEM_BANNER_CMD_SOURCES.has(normalizeConsentSource(card.source))) {
-          unmatchedSources.add(card.source);
+      const lastHandledAt = state.handledFingerprints.get(card.fingerprint) ?? 0;
+      const recentlyHandled = now - lastHandledAt < COOLDOWN_MS;
+      if (state.skipWebConsent) {
+        if (!recentlyHandled) {
+          const targetBtn = pickAutoWebConsentButton(card.buttons);
+          if (targetBtn) {
+            state.handledCardEls.add(card.cardEl);
+            if (hostEl) state.handledCardEls.add(hostEl);
+            state.handledFingerprints.set(card.fingerprint, now);
+            safeClickHiddenCardButton(card, targetBtn);
+            continue;
+          }
         }
         continue;
       }
-      const lastHandledAt = state.handledFingerprints.get(card.fingerprint) ?? 0;
-      const recentlyHandled = now - lastHandledAt < COOLDOWN_MS;
-      if (state.skipWebConsent && !recentlyHandled) {
-        const targetBtn = pickAutoWebConsentButton(card.buttons);
-        if (targetBtn) {
-          state.handledCardEls.add(card.cardEl);
-          if (hostEl) state.handledCardEls.add(hostEl);
-          state.handledFingerprints.set(card.fingerprint, now);
-          safeClickHiddenCardButton(card, targetBtn);
-          continue;
-        }
+      if (!isBridgeConsentCard(card, allowedConsentSources, { bridgeOrigin })) {
+        continue;
       }
       remaining.push(card);
     }
     const nextSig = remaining.map((c) => c.fingerprint).join("|");
-    const unmatched = [...unmatchedSources].join(" · ");
-    const unmatchedChanged = unmatched !== state.unmatchedConsentSources;
-    state.unmatchedConsentSources = unmatched;
     state.detectedConsentCards = remaining;
     syncHijackedCards(remaining);
     if (remaining.length > prevCount) state.webCardMinimized = false;
     if (nextSig !== prevSig) {
       renderTop();
       renderBottom();
-    } else if (unmatchedChanged && state.drawerTab === "settings") {
-      renderTop();
     }
   }
 
