@@ -9,9 +9,13 @@ from unittest.mock import patch
 import httpx
 
 from gemini_bridge.control_store import Problem, Store
+from gemini_bridge.files import add_file_tools
 from gemini_bridge.i18n import save_ui_lang_pref
 from gemini_bridge.native_host import dispatch
-from gemini_bridge.owner_auth import secret_connection_id
+from gemini_bridge.owner_auth import OwnerAuth, secret_connection_id
+from gemini_bridge.permission_engine import Permissions, ProtectedMCP
+from gemini_bridge.plugins import PluginContext
+from gemini_bridge.project_registry import Projects
 from gemini_bridge.service import build_app
 
 
@@ -50,6 +54,7 @@ class ChatTicketTests(unittest.TestCase):
             exact = store.check_chat_ticket("link-a1", token)
             self.assertEqual(exact["path"], "/app/chat-1")
             sibling = store.check_chat_ticket("link-a2", token)
+            self.assertEqual(sibling["cid"], "link-a1")
             self.assertEqual(sibling["path"], "/app/chat-1")
             self.assertEqual(sibling["token"], token)
             with self.assertRaises(PermissionError):
@@ -227,4 +232,104 @@ class ChatTicketTests(unittest.TestCase):
                     denied_b = await call_tool("write_file", path="b_denied.txt", content="no", session_token=token_b)
                     self.assertTrue(denied_b["isError"])
                     self.assertFalse((project / "b_denied.txt").exists())
+            asyncio.run(exercise())
+
+    def test_sibling_gemini_oauth_tool_calls_approvals_and_notes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state, project = root / "state", root / "demo"
+            state.mkdir()
+            project.mkdir()
+            (project / "readme.txt").write_text("hello sibling", encoding="utf-8")
+            save_ui_lang_pref(state, "zh-CN")
+            config = state / "projects.json"
+            config.write_text(json.dumps({"default": "demo", "projects": {
+                "demo": {"root": str(project), "tasks": {}, "instructions": []}}}))
+            origin = "https://sibling.example"
+            active_links = {
+                "link-a1": "Gemini · 11111111",
+                "link-a2": "Gemini · 22222222",
+                "cli-1": "CLI",
+            }
+
+            class SiblingOwnerAuth(OwnerAuth):
+                def connections(self):
+                    return dict(active_links)
+
+            auth = SiblingOwnerAuth(state / "owner.sqlite3", origin, "fixture")
+            projects = Projects(config, root, state)
+            mcp = ProtectedMCP("Gemini Bridge", stateless_http=True, json_response=True)
+            add_file_tools(mcp, root, state, origin, auth.create_upload_ticket, auth.create_download_ticket,
+                           projects=projects)
+            plugins = PluginContext(mcp, projects, state, auth)
+            permissions = Permissions(mcp, projects, auth, state / "control.sqlite3", plugins, approval_wait=0)
+            permissions.sync_links()
+            store = permissions.store
+
+            store.save(
+                "demo",
+                dict(connectionId="link-a2", read="allow", write="ask", delete="deny",
+                     push="deny", power="deny", tasks={}, plugins={}),
+                0,
+                projects.config["projects"],
+                set(),
+            )
+            token = store.chat_ticket(origin, "link-a1", "/app/chat-1")["sessionToken"]
+
+            async def exercise():
+                # 1. 同源兄弟连接调用只读工具（此前会在 _snapshot_call 误报会话凭证已失效）
+                scope_res = await permissions.call("link-a2", "file_access_scope", {"session_id": token})
+                self.assertFalse(scope_res.isError, scope_res)
+                self.assertEqual(json.loads(scope_res.content[0].text)["registered_projects"], ["demo"])
+
+                read_res = await permissions.call("link-a2", "read_file", {"path": "readme.txt", "session_id": token})
+                self.assertFalse(read_res.isError, read_res)
+                self.assertIn("hello sibling", read_res.content[0].text)
+
+                # 2. 兄弟连接触发审批 -> 放行执行（涵盖 run_approved 与 validate_publish）
+                ask_res = await permissions.call(
+                    "link-a2", "write_file", {"path": "ok.txt", "content": "via-sibling", "session_id": token}
+                )
+                self.assertEqual(ask_res.structuredContent["status"], "pending")
+                aid = ask_res.structuredContent["id"]
+                store.decide(aid, "allow_once", instance=origin)
+                with store.tx() as db:
+                    approved_row = db.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+                await permissions.run_approved(approved_row)
+                self.assertEqual((project / "ok.txt").read_text(encoding="utf-8"), "via-sibling")
+                status_res = await permissions.call("link-a2", "approval_status", {"id": aid, "session_id": token})
+                status_data = status_res if isinstance(status_res, dict) else status_res.structuredContent
+                self.assertEqual(status_data["status"], "succeeded")
+
+                # 3. 属主连接修改聊天模式 -> 兄弟连接待审批立刻 stale，且后续写入被拦截
+                ask_res2 = await permissions.call(
+                    "link-a2", "write_file", {"path": "stale.txt", "content": "nope", "session_id": token}
+                )
+                aid2 = ask_res2.structuredContent["id"]
+                store.set_chat_mode(origin, "link-a1", "/app/chat-1", "readonly")
+                status_res2 = await permissions.call("link-a2", "approval_status", {"id": aid2, "session_id": token})
+                status_data2 = status_res2 if isinstance(status_res2, dict) else status_res2.structuredContent
+                self.assertEqual(status_data2["status"], "stale")
+                with self.assertRaisesRegex(PermissionError, "仅只读"):
+                    await permissions.call(
+                        "link-a2", "write_file", {"path": "blocked.txt", "content": "no", "session_id": token}
+                    )
+                self.assertFalse((project / "blocked.txt").exists())
+
+                # 4. 会话留言与子代理回复路由到兄弟连接
+                store.enqueue_note("owner-ping", cid="link-a1", session_path="/app/chat-1")
+                reply_id = store.issue_reply("link-a2", token, "codex")
+                store.receive_reply(reply_id, "agent-pong", sender="codex")
+                noted_res = await permissions.call("link-a2", "read_file", {"path": "readme.txt", "session_id": token})
+                noted_data = noted_res.structuredContent or json.loads(noted_res.content[0].text)
+                texts = [m["text"] for m in noted_data.get("_owner_messages", [])]
+                self.assertEqual(texts, ["owner-ping", "agent-pong"])
+
+                # 5. 非 Gemini 连接仍不可复用，且属主连接移除后兄弟连接立即失效
+                with self.assertRaises(PermissionError):
+                    await permissions.call("cli-1", "file_access_scope", {"session_id": token})
+                active_links.pop("link-a1")
+                with self.assertRaises(PermissionError):
+                    await permissions.call("link-a2", "file_access_scope", {"session_id": token})
+
             asyncio.run(exercise())

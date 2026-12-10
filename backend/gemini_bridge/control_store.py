@@ -142,37 +142,50 @@ class Store(NoteRouting):
         if not isinstance(token, str):
             return None
         row = db.execute(
-            "SELECT chat_path, token, mode, revision FROM chat_sessions WHERE cid=? AND token=?", (cid, token)
+            "SELECT cid, chat_path, token, mode, revision FROM chat_sessions WHERE cid=? AND token=?", (cid, token)
         ).fetchone()
         if not row:
             return None
-        return {"path": row["chat_path"], "token": row["token"], "mode": row["mode"], "revision": row["revision"]}
+        return {
+            "cid": row["cid"],
+            "path": row["chat_path"],
+            "token": row["token"],
+            "mode": row["mode"],
+            "revision": row["revision"],
+        }
+
+    @classmethod
+    def resolve_chat_session(cls, db, cid, token):
+        if session := cls.get_chat_session(db, cid, token):
+            return session
+        if isinstance(token, str) and token:
+            row = db.execute(
+                "SELECT cs.cid, cs.chat_path, cs.token, cs.mode, cs.revision "
+                "FROM chat_sessions cs "
+                "JOIN connections target ON target.id=? "
+                "JOIN current_links cl_target ON cl_target.cid=target.id "
+                "JOIN current_links cl_src ON cl_src.cid=cs.cid AND cl_src.instance=cl_target.instance "
+                "JOIN connections src ON src.id=cs.cid "
+                "WHERE cs.token=? AND target.label LIKE 'Gemini%' AND src.label LIKE 'Gemini%' "
+                "LIMIT 1",
+                (cid, token),
+            ).fetchone()
+            if row:
+                return {
+                    "cid": row["cid"],
+                    "path": row["chat_path"],
+                    "token": row["token"],
+                    "mode": row["mode"],
+                    "revision": row["revision"],
+                }
+        return None
 
     def check_chat_ticket(self, cid, token):
         with self.tx() as db:
             if token is None and not db.execute("SELECT 1 FROM chat_sessions WHERE cid=? LIMIT 1", (cid,)).fetchone():
                 return None
-            if session := self.get_chat_session(db, cid, token):
+            if session := self.resolve_chat_session(db, cid, token):
                 return session
-            if isinstance(token, str) and token:
-                row = db.execute(
-                    "SELECT cs.chat_path, cs.token, cs.mode, cs.revision "
-                    "FROM chat_sessions cs "
-                    "JOIN connections target ON target.id=? "
-                    "JOIN current_links cl_target ON cl_target.cid=target.id "
-                    "JOIN current_links cl_src ON cl_src.cid=cs.cid AND cl_src.instance=cl_target.instance "
-                    "JOIN connections src ON src.id=cs.cid "
-                    "WHERE cs.token=? AND target.label LIKE 'Gemini%' AND src.label LIKE 'Gemini%' "
-                    "LIMIT 1",
-                    (cid, token),
-                ).fetchone()
-                if row:
-                    return {
-                        "path": row["chat_path"],
-                        "token": row["token"],
-                        "mode": row["mode"],
-                        "revision": row["revision"],
-                    }
         raise PermissionError(self._text("session.ticket_required"))
 
     def set_chat_mode(self, instance, cid, path, mode):
@@ -190,7 +203,7 @@ class Store(NoteRouting):
                 raise Problem("not_found", self._text("session.no_ticket"))
             token = row["token"]
             for apr in db.execute(
-                "SELECT * FROM approvals WHERE cid=? AND status IN ('pending','approved')", (cid,)
+                "SELECT * FROM approvals WHERE instance=? AND status IN ('pending','approved')", (instance,)
             ).fetchall():
                 try:
                     snap = json.loads(apr["snapshot"]) if apr["snapshot"] else None
