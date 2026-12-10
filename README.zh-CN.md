@@ -51,6 +51,35 @@
 
 ---
 
+## 一键安装（推荐）
+
+无需提前安装 Python、Git、PowerShell 7 或 `cloudflared`。脚本会自动拉取最新正式版、通过独立 `uv` 托管 Python 环境、自动下载 `cloudflared`，并把 Chromium 扩展解压到固定目录且预注册固定扩展 ID（不再需要手动复制 32 位扩展 ID）。
+
+### Windows（普通用户 PowerShell 直接运行）
+
+```powershell
+irm https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.ps1 | iex
+```
+
+默认会同时装好 **桌面审批伴侣 + 桌面快捷方式 + `cloudflared` + 预注册的浏览器扩展目录**（`%LOCALAPPDATA%\GeminiBridge\extension\chromium`）：
+- **使用官方 Windows Gemini 桌面客户端**：直接双击桌面上的 **Gemini Bridge** 快捷方式，界面内添加项目目录、启动隧道并复制 `/mcp` 地址即可，无需安装浏览器扩展。
+- **使用 Chrome / Edge / Brave 网页版**：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」→ 选中终端打印的 `%LOCALAPPDATA%\GeminiBridge\extension\chromium` 目录即可生效（无需复制扩展 ID，也无需重跑脚本）。
+- 如需顺带安装网页截图插件，先执行 `$env:GEMINI_BRIDGE_WEB = '1'` 再运行上方命令；如需指定版本，可设置 `$env:GEMINI_BRIDGE_VERSION = 'v0.1.9'`。
+
+### Linux / macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash
+```
+
+如需同时安装可选插件，可传参运行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Sword-New-New/Gemini-Bridge/main/scripts/bootstrap.sh | bash -s -- --web --godot
+```
+
+---
+
 ## 手动安装
 
 ### 0. 获取本机助手
