@@ -8,7 +8,7 @@ Zero port-forwarding and zero VPS required: works out of the box with a free **C
 
 ## Paste to Your Local Agent to Install
 
-> Please install the latest official release of https://github.com/Sword-New-New/Gemini-Bridge. Check Releases first, confirm my OS and daily browser, and follow the matching instructions to install both the browser extension and local service. Let me pick a test folder and guide me through pairing with Gemini. Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
+> Please install the latest official release of https://github.com/Sword-New-New/Gemini-Bridge using its one-click bootstrap script (`scripts/bootstrap.ps1` on Windows, `scripts/bootstrap.sh` on Linux/macOS). Do not ask me to copy a Chrome Extension ID—v0.2.0+ uses a fixed pre-registered ID. Let me pick a test folder and guide me through pairing with Gemini (if Cloudflare Quick Tunnel hits 429, let it auto-fallback or use `--tunnel-provider localhost.run`). Set read permissions to allow and write permissions to ask for the test project. Finally, verify with a new file: confirm it does not exist before approval, and can be read back with the expected content only after I click "Allow once". I will handle login and authorization confirmations myself.
 
 Supports **Linux and Windows**. Optional headless web preview is available on both platforms, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
@@ -106,31 +106,28 @@ Build outputs are written to `dist/`:
 - **Chrome / Edge / Brave**:
   1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
   2. Click **Load unpacked** and select the extracted folder (or `dist/chromium/` when building from source).
-  3. Copy the **Extension ID** shown on the card for the next step.
+  3. The Extension ID is fixed (`emacdnjklablpggjeffmmnmjpfdjieal`) via `manifest.chromium.json` and pre-registered automatically by the install scripts—**no manual ID copying required** (only pass `-ChromeId` / `--chrome-id` if you customized the manifest key).
 - **Firefox**:
   - Daily use: Download the Mozilla-signed `.xpi` from Releases and drag it into Firefox to install.
   - Development: Run `web-ext run --source-dir dist/firefox --start-url https://gemini.google.com/app`.
 
 ### 2. Install the Local Service & Register Native Messaging
 
-On **Windows**, run in a regular (non-elevated) user PowerShell so Edge or Firefox reads the same user profile. Omit `-ChromeId` for Firefox; append `-Web` for local web screenshot support:
+On **Windows**, run in a regular (non-elevated) built-in `powershell` (or `pwsh`). Both Firefox and the fixed Chromium Extension ID are registered automatically; append `-Web` for local web screenshot support:
 
 ```powershell
-pwsh -ExecutionPolicy Bypass -File .\scripts\install.ps1 -ChromeId <EXTENSION_ID>
+# Recommended: install local service + desktop companion + desktop shortcut
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcut
 
-# For the official Windows Gemini desktop client (no browser extension required),
-# install the standalone desktop companion and create a desktop shortcut:
-pwsh -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcut
+# Core CLI & browser Native Host only (without desktop companion)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
 Open a new terminal after installation. On **Linux**:
 
 ```bash
-# Firefox (or base installation)
+# Base installation (auto-registers Firefox + fixed Chromium Extension ID)
 bash scripts/install.sh
-
-# Chrome / Edge / Brave (pass one or more --chrome-id flags):
-bash scripts/install.sh --chrome-id <EXTENSION_ID>
 
 # Optional: install local headless web preview & screenshot plugin
 bash scripts/install.sh --web

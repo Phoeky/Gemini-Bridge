@@ -6,7 +6,7 @@
 
 ## 复制给本机 Agent 安装
 
-> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版。先看 Releases，确认我的操作系统和日常浏览器，再按对应版本的说明安装扩展和本机助手。让我选择一个测试目录，带我完成 Gemini 配对。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
+> 请帮我安装 https://github.com/Sword-New-New/Gemini-Bridge 的最新正式版，优先使用仓库里的「一键安装」脚本（Windows 用 `scripts/bootstrap.ps1`，Linux/macOS 用 `scripts/bootstrap.sh`），不要手动复制扩展 ID（v0.2.0 起已固定并自动预注册）。安装完成后让我选择一个测试目录，带我完成 Gemini 配对（如果 Cloudflare 临时隧道 429，直接用内置自动降级或 `--tunnel-provider localhost.run`）。把测试项目的读取设为允许、写入设为每次询问。最后用一个新文件验证：批准前文件不存在，点「允许一次」后才能读回预期内容。登录和授权确认由我自己完成。
 
 支持 **Linux 和 Windows**。网页预览可选安装，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
@@ -104,30 +104,28 @@ node extension/build.mjs
 - **Chrome / Edge / Brave**：
   1. 打开 `chrome://extensions`（或 `edge://extensions`），开启右上角「开发者模式」；
   2. 点击「加载已解压的扩展程序」，选择刚解压的目录（自行构建时选 `dist/chromium/`）；
-  3. 记下扩展卡片上的 **扩展 ID**，下一步注册本机通信时会用到。
+  3. 扩展 ID 已通过 `manifest.chromium.json` 固定为 `emacdnjklablpggjeffmmnmjpfdjieal` 并由安装脚本自动预注册，**无需手动复制扩展 ID**（仅当你自行移除了 `key` 或魔改构建时才需要额外传 `-ChromeId` / `--chrome-id`）。
 - **Firefox**：
   - 日常安装：直接下载发布页的 Mozilla 签名开源版 `.xpi`，拖入 Firefox 并确认添加；普通扩展 ZIP 供构建和验证使用。
   - 开发体验：运行 `web-ext run --source-dir dist/firefox --start-url https://gemini.google.com/app`。
 
 ### 2. 安装本机服务并注册浏览器
 
-Windows 请在日常登录的普通用户 PowerShell 中执行，确保 Edge 或 Firefox 能读取同一用户的配置。Firefox 可省略 `-ChromeId`，需要网页截图时追加 `-Web`。
+Windows 请在日常登录的普通用户 PowerShell（系统自带 `powershell` 或 `pwsh` 均可）中执行，脚本会自动注册 Firefox 与固定 ID 的 Chromium 扩展；需要网页截图时追加 `-Web`：
 
 ```powershell
-pwsh -ExecutionPolicy Bypass -File .\scripts\install.ps1 -ChromeId <扩展ID>
+# 推荐：安装本机服务 + 桌面审批伴侣 + 桌面快捷方式（同时预注册 Firefox / Chrome / Edge / Brave）
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcut
 
-# 若配合官方 Windows Gemini 桌面客户端使用（无需浏览器扩展），推荐通过脚本（或 editable 方式 `pip install -e ./backend[desktop]`）安装独立桌面审批伴侣并创建桌面快捷方式：
-pwsh -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Desktop -Shortcut
+# 仅安装核心 CLI 与浏览器 Native Host（不含桌面伴侣）
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
 安装结束后新开一个终端。Linux 使用以下命令：
 
 ```bash
-# Firefox（或通用安装）
+# 通用安装（自动注册 Firefox 与固定 ID 的 Chromium 扩展）
 bash scripts/install.sh
-
-# 若使用 Chrome / Edge / Brave，传入扩展详情页显示的扩展 ID（可重复传入多个）：
-bash scripts/install.sh --chrome-id <你的扩展ID>
 
 # 如需顺带安装可选的本机 Web 预览与截图插件，追加 --web：
 bash scripts/install.sh --web
