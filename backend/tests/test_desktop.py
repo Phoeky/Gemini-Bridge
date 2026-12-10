@@ -579,6 +579,70 @@ class DesktopUiTests(unittest.TestCase):
             self.assertEqual(origin, "https://api-dog-cat-bird.trycloudflare.com")
             self.assertIs(proc, ok_proc)
 
+    def test_tunnel_tracks_managed_pid_cleans_stale_and_warns_external_cloudflared(self):
+        import io
+        from gemini_bridge import cli as bridge_cli
+
+        self.assertFalse(bridge_cli._is_cloudflared_pid(os.getpid()))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            meta = state / "tunnel.json"
+            meta.write_text(json.dumps({"pid": 999999, "kind": "named"}), encoding="utf-8")
+
+            fake_proc = MagicMock()
+            fake_proc.pid = 43210
+            fake_proc.poll.return_value = None
+            fake_proc.stdout.read1.return_value = b""
+
+            stderr_buf = io.StringIO()
+            with (
+                patch("gemini_bridge.cli._find_cloudflared", return_value="/usr/bin/cloudflared"),
+                patch("gemini_bridge.cli._terminate_pid", return_value=True) as term_mock,
+                patch("gemini_bridge.cli._find_external_cloudflared_pids", return_value=[4242, 7777]),
+                patch("gemini_bridge.cli._attach_windows_kill_on_close_job", return_value=None),
+                patch("gemini_bridge.cli.subprocess.Popen", return_value=fake_proc),
+                patch("sys.stderr", stderr_buf),
+            ):
+                origin, proc = start_named_tunnel_process(
+                    "fake-token", "https://mcp.example.com", 47645, directory=state
+                )
+                self.assertEqual(origin, "https://mcp.example.com")
+                term_mock.assert_called_once_with(999999)
+                saved = json.loads(meta.read_text(encoding="utf-8"))
+                self.assertEqual(saved["pid"], 43210)
+                self.assertEqual(saved["kind"], "named")
+                self.assertIn("4242, 7777", stderr_buf.getvalue())
+                self.assertIn("4242, 7777", getattr(proc, "_gb_tunnel_warning", ""))
+
+                bridge_cli.stop_tunnel_process(proc)
+                self.assertFalse(meta.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object test")
+    def test_windows_kill_on_close_job_terminates_tunnel_child_when_job_closes(self):
+        import subprocess
+        from gemini_bridge import cli as bridge_cli
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            job = bridge_cli._attach_windows_kill_on_close_job(proc)
+            self.assertIsNotNone(job)
+            self.assertIs(getattr(proc, "_gb_windows_job", None), job)
+            # Closing only the job handle simulates parent crash / window close.
+            job.Close()
+            proc._gb_windows_job = None
+            proc.wait(timeout=3)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3)
+
     def test_prefs_port_range_auto_mkdir_and_no_env_mutation(self):
         self.assertIsNone(sanitize_desktop_prefs({"port": 80})["port"])
         self.assertIsNone(sanitize_desktop_prefs({"port": 1023})["port"])

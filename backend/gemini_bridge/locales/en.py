@@ -111,6 +111,7 @@ MESSAGES = {
     "desktop.missing_skill_folder": "The bundled Skill folder wasn't found.",
     "desktop.missing_ui_assets": "Gemini Bridge UI assets (index.html / panel.js) were not found. Restore extension/src or set GEMINI_BRIDGE_UI_DIR.",
     "desktop.named_tunnel_exit_code": "exit code {code}",
+    "desktop.named_tunnel_existing_cloudflared": "Detected other cloudflared process(es) already running in the background (PID: {pids}). If any belong to a stale tunnel or system service, Cloudflare may split requests across old and new connectors and cause intermittent tool failures; consider stopping extra cloudflared processes.",
     "desktop.named_tunnel_failed": "cloudflared Named Tunnel failed to start: {detail}",
     "desktop.named_tunnel_missing_cloudflared": "cloudflared wasn't found. Install it and add it to PATH (on Windows, run winget install Cloudflare.cloudflared).",
     "desktop.named_tunnel_missing_origin": "Specify --origin https://<your-domain> when using --tunnel-token.",

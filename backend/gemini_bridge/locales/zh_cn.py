@@ -111,6 +111,7 @@ MESSAGES = {
     "desktop.missing_skill_folder": "未找到内置 Skill 目录。",
     "desktop.missing_ui_assets": "未找到 Gemini Bridge 前端静态资源（index.html / panel.js），请确认仓库 extension/src 完整或设置 GEMINI_BRIDGE_UI_DIR。",
     "desktop.named_tunnel_exit_code": "退出码 {code}",
+    "desktop.named_tunnel_existing_cloudflared": "检测到后台已有其他 cloudflared 进程在运行（PID: {pids}）。若其中包含旧版残余隧道或系统服务，Cloudflare 会在新旧连接之间轮询分流导致偶发调用失败；建议先结束多余的 cloudflared 进程。",
     "desktop.named_tunnel_failed": "cloudflared Named Tunnel 启动失败：{detail}",
     "desktop.named_tunnel_missing_cloudflared": "未找到 cloudflared，请先安装并加入 PATH（Windows 可运行 winget install Cloudflare.cloudflared）。",
     "desktop.named_tunnel_missing_origin": "使用 --tunnel-token 固定隧道时，必须同时指定 --origin https://<你的域名>。",
