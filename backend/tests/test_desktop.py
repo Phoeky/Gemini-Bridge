@@ -530,6 +530,55 @@ class DesktopUiTests(unittest.TestCase):
             self.assertNotIn(secret_tok, argv)
             self.assertEqual(env.get("TUNNEL_TOKEN"), secret_tok)
 
+    def test_quick_tunnel_ignores_api_trycloudflare_error_urls(self):
+        from gemini_bridge.cli import start_quick_tunnel_process
+
+        # 1. Error log mentioning https://api.trycloudflare.com/tunnel must fail instead of returning a fake origin.
+        eof_proc = MagicMock()
+        eof_proc.poll.return_value = 1
+        eof_proc.stdout.read1.side_effect = [
+            b'2026-12-11T00:00:00Z ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": EOF\n',
+            b"",
+        ]
+        with (
+            patch("gemini_bridge.cli._find_cloudflared", return_value="cloudflared"),
+            patch("gemini_bridge.cli.subprocess.Popen", return_value=eof_proc),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                start_quick_tunnel_process(47645)
+            self.assertIn("api.trycloudflare.com/tunnel", str(ctx.exception))
+
+        # 2. 429 on api.trycloudflare.com/tunnel must surface rate-limit guidance rather than matching api.trycloudflare.com.
+        rl_proc = MagicMock()
+        rl_proc.poll.return_value = 1
+        rl_proc.stdout.read1.side_effect = [
+            b'ERR Post "https://api.trycloudflare.com/tunnel": 429 Too Many Requests\n',
+            b"",
+        ]
+        with (
+            patch("gemini_bridge.cli._find_cloudflared", return_value="cloudflared"),
+            patch("gemini_bridge.cli.subprocess.Popen", return_value=rl_proc),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                start_quick_tunnel_process(47645)
+            self.assertIn("429", str(ctx.exception))
+
+        # 3. Retry after api.trycloudflare.com error still picks up a real tunnel subdomain (including api-* prefix).
+        ok_proc = MagicMock()
+        ok_proc.poll.return_value = None
+        ok_proc.stdout.read1.side_effect = [
+            b'ERR Post "https://api.trycloudflare.com/tunnel": EOF\n',
+            b'INF |  https://api-dog-cat-bird.trycloudflare.com  |\n',
+            b"",
+        ]
+        with (
+            patch("gemini_bridge.cli._find_cloudflared", return_value="cloudflared"),
+            patch("gemini_bridge.cli.subprocess.Popen", return_value=ok_proc),
+        ):
+            origin, proc = start_quick_tunnel_process(47645)
+            self.assertEqual(origin, "https://api-dog-cat-bird.trycloudflare.com")
+            self.assertIs(proc, ok_proc)
+
     def test_prefs_port_range_auto_mkdir_and_no_env_mutation(self):
         self.assertIsNone(sanitize_desktop_prefs({"port": 80})["port"])
         self.assertIsNone(sanitize_desktop_prefs({"port": 1023})["port"])

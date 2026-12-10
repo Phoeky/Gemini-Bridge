@@ -23,7 +23,9 @@ from .settings import port_number, read_json, state_dir, state_lock, validate_or
 
 EMPTY = {"default": None, "projects": {}}
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-TUNNEL_URL = re.compile(rb"https://[a-z0-9-]+\.trycloudflare\.com")
+TUNNEL_URL = re.compile(
+    rb"https://(?!api\.trycloudflare\.com\b)[a-z0-9-]+\.trycloudflare\.com(?![/:a-zA-Z0-9._-])"
+)
 
 
 def config(directory):
