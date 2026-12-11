@@ -65,6 +65,64 @@ class ChatTicketTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 store.check_chat_ticket("link-b1", token)
 
+    def test_chat_ticket_rebinds_old_gemini_chat_after_tunnel_restart_and_preserves_isolation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "store.db")
+            store.sync_links("https://old.trycloudflare.com", {
+                "link-old": "Gemini · 11111111",
+                "cli-old": "CLI",
+            })
+            token = store.chat_ticket("https://old.trycloudflare.com", "link-old", "/app/chat-1")["sessionToken"]
+            store.set_chat_mode("https://old.trycloudflare.com", "link-old", "/app/chat-1", "readonly")
+            cli_token = store.chat_ticket("https://old.trycloudflare.com", "cli-old", "/app/cli-chat")["sessionToken"]
+
+            # Simulate Quick Tunnel restart (new origin + new Gemini link ID).
+            store.sync_links("https://new.trycloudflare.com", {
+                "link-new": "Gemini · 22222222",
+                "cli-new": "CLI",
+            })
+            # Passive remote MCP call on new origin is still rejected before explicit local rebind.
+            with self.assertRaises(PermissionError):
+                store.check_chat_ticket("link-new", token)
+
+            # Another chat path CANNOT hijack /app/chat-1's ticket across tunnel restart.
+            with self.assertRaises(Problem):
+                store.chat_ticket("https://new.trycloudflare.com", "link-new", "/app/chat-other", token)
+
+            # Non-Gemini connections CANNOT rebind a Gemini ticket, nor can Gemini rebind a CLI ticket.
+            with self.assertRaises(Problem):
+                store.chat_ticket("https://new.trycloudflare.com", "cli-new", "/app/chat-1", token)
+            with self.assertRaises(Problem):
+                store.chat_ticket("https://new.trycloudflare.com", "link-new", "/app/cli-chat", cli_token)
+
+            # Explicit local fill on the SAME chat path rebinds the ticket and preserves its readonly mode.
+            rebound = store.chat_ticket("https://new.trycloudflare.com", "link-new", "/app/chat-1", token)
+            self.assertEqual(rebound["sessionToken"], token)
+            self.assertEqual(rebound["mode"], "readonly")
+            self.assertEqual(rebound["revision"], 2)
+
+            # Subsequent tool calls and mode updates work directly under the new connection.
+            checked = store.check_chat_ticket("link-new", token)
+            self.assertEqual(checked["cid"], "link-new")
+            self.assertEqual(checked["path"], "/app/chat-1")
+            self.assertEqual(checked["mode"], "readonly")
+            updated = store.set_chat_mode("https://new.trycloudflare.com", "link-new", "/app/chat-1", "ask")
+            self.assertEqual(updated["mode"], "ask")
+
+            # After a second restart, calling chat_ticket without draft_token also rebinds the stale chat row.
+            store.sync_links("https://third.trycloudflare.com", {"link-third": "Gemini · 33333333"})
+            rebound_no_draft = store.chat_ticket("https://third.trycloudflare.com", "link-third", "/app/chat-1")
+            self.assertEqual(rebound_no_draft["sessionToken"], token)
+            self.assertEqual(rebound_no_draft["mode"], "ask")
+
+            # Unknown legacy token from a wiped DB mints a fresh server-generated ticket instead of deadlocking.
+            recovered = store.chat_ticket(
+                "https://third.trycloudflare.com", "link-third", "/app/wiped-chat", "GB-DEAD-BEEF-9999"
+            )
+            self.assertRegex(recovered["sessionToken"], r"^GB-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+            self.assertNotEqual(recovered["sessionToken"], "GB-DEAD-BEEF-9999")
+            self.assertEqual(store.check_chat_ticket("link-third", recovered["sessionToken"])["path"], "/app/wiped-chat")
+
     def test_missing_ticket_precedes_effects_and_note_delivery(self):
         with tempfile.TemporaryDirectory() as folder:
             state, project = Path(folder) / "state", Path(folder) / "demo"
