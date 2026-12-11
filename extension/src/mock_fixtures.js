@@ -502,6 +502,30 @@ export class MockWorkbenchBackend {
     return clone(existing);
   }
 
+  async setSessionProject(cid, path, project) {
+    await new Promise((r) => setTimeout(r, 80));
+    this._checkTransport();
+    const dash = this.state.dashboard;
+    if (!dash || dash.service?.state !== "ready") {
+      throw makeErr("unavailable", "本机权限服务未就绪。");
+    }
+    const bound = typeof project === "string" ? project.trim() || null : project == null ? null : undefined;
+    if (bound === undefined) {
+      throw makeErr("invalid_request", "无效的会话工作区参数。");
+    }
+    if (bound !== null && !(dash.projects || []).some((p) => p.id === bound)) {
+      throw makeErr("not_found", `工作区「${bound}」不存在或已被移除。`);
+    }
+    if (!Array.isArray(dash.chatSessions)) dash.chatSessions = [];
+    const existing = dash.chatSessions.find((s) => s.cid === cid && s.path === path);
+    if (!existing) {
+      throw makeErr("not_found", "当前会话尚未登记凭证，请先点「填入凭证」。");
+    }
+    existing.project = bound;
+    existing.revision = (existing.revision || 1) + 1;
+    return clone(existing);
+  }
+
   async enqueueNote(text, mode = "note", cid = "*") {
     await new Promise((r) => setTimeout(r, 90));
     this._checkTransport();

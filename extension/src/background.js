@@ -18,6 +18,7 @@ import {
   saveProjectPolicy,
   setLanguage,
   setSessionMode,
+  setSessionProject,
   stopCall,
 } from "./api.js";
 
@@ -244,6 +245,8 @@ async function handleOperation(message, sender) {
       return chatTicket(message.cid, message.path, message.draftToken, message.lookupOnly);
     case "session.mode":
       return setSessionMode(message.cid, message.path, message.mode);
+    case "session.project":
+      return setSessionProject(message.cid, message.path, message.project);
     case "prefs.setLanguage":
       return setLanguage(message.lang);
     case "update.check":

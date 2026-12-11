@@ -5178,6 +5178,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     noteSubmitting: false,
     cancellingNoteIds: new Set(),
     sessionModeSaving: false,
+    sessionProjectSaving: false,
+    lastSyncedSessionKey: "",
+    lastSyncedSessionProject: null,
+    pendingSessionProject: null,
+    pendingSessionProjectPath: "",
     lastAnimatedDrawerTab: null,
 
     // 风险勾选确认框状态：{ kind: "auto_all" | "skip_web", checked: boolean } | null
@@ -5833,6 +5838,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
     }
     if (!reply?.sessionToken) reply = await transport.chatTicket(cid, key, draftToken);
+    if (
+      state.pendingSessionProject &&
+      state.pendingSessionProjectPath === pathname &&
+      !reply?.project &&
+      state.dashboard?.capabilities?.sessionProjects &&
+      typeof transport.setSessionProject === "function" &&
+      state.dashboard?.projects?.some((p) => p.id === state.pendingSessionProject)
+    ) {
+      const targetProj = state.pendingSessionProject;
+      state.pendingSessionProject = null;
+      state.pendingSessionProjectPath = "";
+      try {
+        await transport.setSessionProject(cid, key, targetProj);
+      } catch {}
+    }
     if (destroyed || location.pathname !== pathname || cid !== state.selectedConnectionId ||
         !editor.isConnected || editor !== findComposerEditor(document, cachedFound?.pill || null)) {
       throw new Error(tr("overlay.errChatOrEditorSwitched"));
@@ -6907,6 +6927,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       } else if (isHomeUrlPath(curPath)) {
         state.pendingHomeActivatedAt = 0;
       }
+      syncPolicySelection(true);
       syncConnectorActiveState(false);
       renderBottom(true);
       if (state.drawerTab) renderTop();
@@ -7228,11 +7249,51 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     if (dash.projects.length === 0) {
       state.selectedProjectId = "";
+      state.lastSyncedSessionKey = "";
+      state.lastSyncedSessionProject = null;
       state.policyDraft = null;
       state.policyBaseline = null;
       state.policyRevision = 0;
       state.policyDirty = false;
       return;
+    }
+    const curPath = location.pathname || "/";
+    const curSess = currentChatSession(dash);
+    const sessionKey = `${state.selectedConnectionId}\0${curPath}`;
+    const serverSessionProject =
+      curSess?.project && dash.projects.some((p) => p.id === curSess.project)
+        ? curSess.project
+        : null;
+    const sessionChanged = sessionKey !== state.lastSyncedSessionKey;
+    const serverBindingChanged = serverSessionProject !== state.lastSyncedSessionProject;
+    if (sessionChanged || serverBindingChanged) {
+      state.lastSyncedSessionKey = sessionKey;
+      state.lastSyncedSessionProject = serverSessionProject;
+      if (sessionChanged) {
+        const keepPendingFromHome =
+          Boolean(state.pendingSessionProject) &&
+          isHomeUrlPath(state.pendingSessionProjectPath) &&
+          !isHomeUrlPath(curPath) &&
+          Boolean(pendingHomeTicket);
+        if (!keepPendingFromHome) {
+          state.pendingSessionProject = null;
+          state.pendingSessionProjectPath = "";
+        }
+      }
+      if (serverSessionProject) {
+        state.selectedProjectId = serverSessionProject;
+        state.pendingSessionProject = null;
+        state.pendingSessionProjectPath = "";
+        forceReset = true;
+      } else if (sessionChanged) {
+        if (state.pendingSessionProject && dash.projects.some((p) => p.id === state.pendingSessionProject)) {
+          state.selectedProjectId = state.pendingSessionProject;
+        } else {
+          const def = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
+          state.selectedProjectId = def.id;
+        }
+        forceReset = true;
+      }
     }
     if (!dash.projects.some((p) => p.id === state.selectedProjectId)) {
       const def = dash.projects.find((p) => p.isDefault) ?? dash.projects[0];
@@ -7391,6 +7452,51 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       showToast(error?.message || tr("overlay.errSessionModeFailed"), "error");
     } finally {
       state.sessionModeSaving = false;
+      renderAll();
+    }
+  }
+
+  async function submitSessionProject(projectId) {
+    const dash = state.dashboard;
+    const cid = state.selectedConnectionId || dash?.connections?.[0]?.id || "";
+    const curPath = location.pathname || "/";
+    if (
+      !cid ||
+      !dash?.capabilities?.sessionProjects ||
+      typeof transport.setSessionProject !== "function"
+    ) {
+      return;
+    }
+    if (isHomeUrlPath(curPath)) {
+      state.pendingSessionProject = projectId || null;
+      state.pendingSessionProjectPath = curPath;
+      if (homeDraftKey && pendingHomeTicket && pendingHomeTicket.cid === cid) {
+        try {
+          await transport.setSessionProject(cid, homeDraftKey, projectId);
+        } catch {}
+      }
+      return;
+    }
+    const curSess = currentChatSession(dash);
+    if (!curSess) {
+      state.pendingSessionProject = projectId || null;
+      state.pendingSessionProjectPath = curPath;
+      return;
+    }
+    if (curSess.project === projectId || state.sessionProjectSaving) return;
+    state.sessionProjectSaving = true;
+    curSess.project = projectId;
+    state.lastSyncedSessionProject = projectId;
+    renderAll();
+    try {
+      await transport.setSessionProject(cid, curPath, projectId);
+      showToast(tr("overlay.toastSessionProjectSet", { name: projectId }), "ok");
+      await refreshAll(false, true);
+    } catch (error) {
+      showToast(error?.message || tr("overlay.errSessionProjectFailed"), "error");
+      await refreshAll(false, true);
+    } finally {
+      state.sessionProjectSaving = false;
       renderAll();
     }
   }
@@ -8240,9 +8346,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
       const wrap = el("div", { class: "gb-select-wrap" }, [trigger]);
       if (state.projectMenuOpen) {
+        const curSessForMenu = currentChatSession(dash);
         const menu = el("div", { class: "gb-proj-menu", role: "listbox", "aria-label": tr("overlay.selectWorkspaceAria") });
         for (const p of dash.projects) {
           const selected = p.id === state.selectedProjectId;
+          const boundToSession = Boolean(curSessForMenu?.project && curSessForMenu.project === p.id);
           const confirmingThis = allowWorkspaceRemove && state.removingProjectConfirmId === p.id;
           const busyRemovingThis = state.removingProjectId === p.id;
           if (confirmingThis) {
@@ -8296,6 +8404,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             [
               el("span", { class: "gb-proj-item-main" }, [
                 el("span", { class: "gb-proj-item-name", text: p.id }),
+                boundToSession ? el("span", { class: "gb-proj-default", text: tr("overlay.sessionBoundBadge") }) : null,
                 p.isDefault ? el("span", { class: "gb-proj-default", text: tr("overlay.defaultBadge") }) : null,
               ]),
               selected ? el("span", { class: "gb-chip-dot" }) : null,
@@ -8309,6 +8418,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             state.removingProjectConfirmId = null;
             syncPolicySelection(true);
             renderAll();
+            submitSessionProject(p.id);
           });
 
           if (!allowWorkspaceRemove) {

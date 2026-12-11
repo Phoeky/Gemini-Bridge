@@ -22,6 +22,7 @@ const transport = {
   enqueueNote: (text, mode = "note", cid = "*") => mock.enqueueNote(text, mode, cid),
   cancelNote: (id) => mock.cancelNote(id),
   setSessionMode: (cid, path, mode) => mock.setSessionMode(cid, path, mode),
+  setSessionProject: (cid, path, project) => mock.setSessionProject(cid, path, project),
 };
 
 const overlay = mountGeminiBridgeOverlay({

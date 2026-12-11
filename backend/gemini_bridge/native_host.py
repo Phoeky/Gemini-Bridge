@@ -109,6 +109,7 @@ def dispatch(request, directory=None):
             "notes.cancel": {"id"},
             "session.ticket": {"cid", "path"},
             "session.mode": {"cid", "path", "mode"},
+            "session.project": {"cid", "path", "project"},
             "prefs.setLanguage": {"lang"},
         }
         op = request.get("op")
@@ -153,6 +154,14 @@ def dispatch(request, directory=None):
             if not store.catalog(instance).get("capabilities", {}).get("sessionModes"):
                 return error("unavailable", t("native.update_helper", directory=directory))
             data = store.set_chat_mode(instance, request["cid"], request["path"], request["mode"])
+        elif op == "session.project":
+            catalog = store.catalog(instance)
+            if not catalog.get("capabilities", {}).get("sessionProjects"):
+                return error("unavailable", t("native.update_helper", directory=directory))
+            data = store.set_chat_project(
+                instance, request["cid"], request["path"], request["project"],
+                projects=catalog.get("projects"),
+            )
         elif op == "notes.enqueue":
             data = {"note": store.enqueue_note(request["text"], cid=request.get("cid", "*"),
                                                mode=request.get("mode", "note"), sender=request.get("from", "owner"),

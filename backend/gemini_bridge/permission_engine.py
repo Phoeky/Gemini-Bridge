@@ -207,13 +207,19 @@ class Permissions:
     def _session_cid(cid, session):
         return session["cid"] if session else cid
 
+    def _bound_project(self, session):
+        project = session.get("project") if isinstance(session, dict) else None
+        if isinstance(project, str) and project in self.projects.config["projects"]:
+            return project
+        return None
+
     async def call(self, cid, name, arguments):
         self.identity(cid)
         arguments = dict(arguments or {})
         session_id = arguments.pop("session_id", None)
         legacy_token = arguments.pop("session_token", None)
         session = self.store.check_chat_ticket(cid, session_id if session_id is not None else legacy_token)
-        with self.projects.snapshot():
+        with self.projects.snapshot(default_project=self._bound_project(session)):
             try:
                 return await self._snapshot_call(cid, name, arguments, session=session)
             except Exception as exc:
@@ -285,6 +291,9 @@ class Permissions:
                 result,
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
             )
+        bound_project = self._bound_project(session)
+        if bound_project and "project" in a and a["project"] is None:
+            a["project"] = bound_project
         try:
             scope = self.resolver.resolve(cid, name, a)
         except (OSError, ValueError) as exc:
@@ -305,6 +314,8 @@ class Permissions:
             cur_sess = self.store.resolve_chat_session(db, cid, session["token"]) if session else None
             if session and cur_sess is None:
                 raise PermissionError(t("permission.session_expired", lang=lang))
+            if session and cur_sess.get("project") != session.get("project"):
+                raise PermissionError(t("permission.session_changed_retry", lang=lang))
             session = cur_sess
             project_mode = scope.mode(policy)
             mode, session_deny_reason = self.effective_mode(
@@ -649,7 +660,18 @@ class Permissions:
             return reply
 
     async def run_approved(self, row):
-        with self.projects.snapshot():
+        session_project = None
+        try:
+            snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
+        except ValueError:
+            snapshot = None
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("session"), dict):
+            sess_token = snapshot["session"].get("token")
+            if sess_token:
+                with self.store.tx() as db:
+                    cur_sess = self.store.resolve_chat_session(db, row["cid"], sess_token)
+                session_project = self._bound_project(cur_sess)
+        with self.projects.snapshot(default_project=session_project):
             return await self._snapshot_run_approved(row)
 
     async def _snapshot_run_approved(self, row):

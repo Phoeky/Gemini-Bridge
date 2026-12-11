@@ -391,3 +391,155 @@ class ChatTicketTests(unittest.TestCase):
                     await permissions.call("link-a2", "file_access_scope", {"session_id": token})
 
             asyncio.run(exercise())
+
+    def test_session_project_isolates_concurrent_chats_and_approvals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state = root / "state"
+            alpha = root / "alpha"
+            beta = root / "beta"
+            state.mkdir()
+            alpha.mkdir()
+            beta.mkdir()
+            (alpha / "readme.txt").write_text("alpha-content\n", encoding="utf-8")
+            (alpha / "only_alpha.txt").write_text("a", encoding="utf-8")
+            (beta / "readme.txt").write_text("beta-content\n", encoding="utf-8")
+            (beta / "only_beta.txt").write_text("b", encoding="utf-8")
+            save_ui_lang_pref(state, "zh-CN")
+            (state / "projects.json").write_text(json.dumps({
+                "default": "alpha",
+                "projects": {
+                    "alpha": {"root": str(alpha), "tasks": {}, "instructions": []},
+                    "beta": {"root": str(beta), "tasks": {}, "instructions": []},
+                },
+            }))
+            origin, secret = "https://session-projects.example", "session-projects-test"
+            cid = secret_connection_id(secret)
+            app = build_app(state, 48767, origin, nonce="fixture", plugins=[],
+                            auth_mode="secret-url", secret_token=secret)
+
+            def native_raw(op, **fields):
+                with patch("gemini_bridge.native_host.health", return_value=(origin, {})):
+                    return dispatch({"v": 1, "op": op, **fields}, state)
+
+            def native(op, **fields):
+                reply = native_raw(op, **fields)
+                self.assertTrue(reply["ok"], reply)
+                return reply["data"]
+
+            async def exercise():
+                async with app.router.lifespan_context(app), httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=origin,
+                    headers={"Accept": "application/json, text/event-stream"},
+                ) as client:
+                    async def call_tool(name, **arguments):
+                        reply = await client.post("/mcp/" + secret, json={
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                            "params": {"name": name, "arguments": arguments}})
+                        return reply.json()["result"]
+
+                    for proj in ("alpha", "beta"):
+                        native("policy.save", projectId=proj, revision=0, policy=dict(
+                            connectionId=cid, read="allow", write="ask", delete="deny", command="ask",
+                            push="deny", power="deny", tasks={}, plugins={}))
+
+                    token_a = native("session.ticket", cid=cid, path="/app/tab-a")["sessionToken"]
+                    token_b = native("session.ticket", cid=cid, path="/app/tab-b")["sessionToken"]
+
+                    # Error validation: unknown project or unregistered chat path
+                    bad_proj = native_raw("session.project", cid=cid, path="/app/tab-b", project="missing")
+                    self.assertFalse(bad_proj["ok"])
+                    self.assertEqual(bad_proj["error"]["code"], "not_found")
+                    bad_chat = native_raw("session.project", cid=cid, path="/app/no-ticket", project="beta")
+                    self.assertFalse(bad_chat["ok"])
+                    self.assertEqual(bad_chat["error"]["code"], "not_found")
+
+                    # Bind tab-b to beta; tab-a remains unbound (inherits global default alpha)
+                    bound_b = native("session.project", cid=cid, path="/app/tab-b", project="beta")
+                    self.assertEqual(bound_b["project"], "beta")
+                    self.assertEqual(bound_b["revision"], 2)
+
+                    dash = native("dashboard.get")
+                    self.assertTrue(dash["capabilities"].get("sessionProjects"))
+                    sessions_by_path = {s["path"]: s for s in dash["chatSessions"]}
+                    self.assertIsNone(sessions_by_path["/app/tab-a"]["project"])
+                    self.assertEqual(sessions_by_path["/app/tab-b"]["project"], "beta")
+
+                    # Concurrent calls across both tabs resolve independently
+                    scope_a, scope_b, scope_b_explicit, lines_a, lines_b, file_a, file_b, dir_b = await asyncio.gather(
+                        call_tool("file_access_scope", session_id=token_a),
+                        call_tool("file_access_scope", session_id=token_b),
+                        call_tool("file_access_scope", project="alpha", session_id=token_b),
+                        call_tool("read_lines", path="readme.txt", session_id=token_a),
+                        call_tool("read_lines", path="readme.txt", session_id=token_b),
+                        call_tool("read_file", path="readme.txt", session_id=token_a),
+                        call_tool("read_file", path="readme.txt", session_id=token_b),
+                        call_tool("list_directory", path=".", session_id=token_b),
+                    )
+                    for res in (scope_a, scope_b, scope_b_explicit, lines_a, lines_b, file_a, file_b, dir_b):
+                        self.assertFalse(res["isError"], res)
+
+                    sa = json.loads(scope_a["content"][0]["text"])
+                    sb = json.loads(scope_b["content"][0]["text"])
+                    sbe = json.loads(scope_b_explicit["content"][0]["text"])
+                    self.assertEqual(sa["project"], "alpha")
+                    self.assertEqual(Path(sa["file_tools_relative_to"]), alpha.resolve())
+                    self.assertEqual(sb["project"], "beta")
+                    self.assertEqual(Path(sb["file_tools_relative_to"]), beta.resolve())
+                    self.assertEqual(sbe["project"], "alpha")
+
+                    self.assertIn("alpha-content", lines_a["content"][0]["text"])
+                    self.assertIn("beta-content", lines_b["content"][0]["text"])
+                    self.assertIn("alpha-content", file_a["content"][0]["text"])
+                    self.assertIn("beta-content", file_b["content"][0]["text"])
+                    self.assertIn("only_beta.txt", dir_b["content"][0]["text"])
+                    self.assertNotIn("only_alpha.txt", dir_b["content"][0]["text"])
+
+                    # Relative-path write approval on tab-b targets beta and executes into beta
+                    pend_b = await call_tool("write_file", path="from_b.txt", content="ok-b", session_id=token_b)
+                    aid_b = pend_b["structuredContent"]["id"]
+                    self.assertEqual(pend_b["structuredContent"]["status"], "pending")
+                    cards = {c["id"]: c for c in native("approvals.list")["items"]}
+                    self.assertEqual(cards[aid_b]["projectId"], "beta")
+                    native("approvals.decide", id=aid_b, decision="allow_once")
+                    async with asyncio.timeout(5):
+                        while not (beta / "from_b.txt").exists():
+                            await asyncio.sleep(0.05)
+                    self.assertEqual((beta / "from_b.txt").read_text(encoding="utf-8"), "ok-b")
+                    self.assertFalse((alpha / "from_b.txt").exists())
+
+                    # Switching tab-b's workspace marks only tab-b's pending approval stale (not tab-a's)
+                    pend_a = await call_tool("write_file", path="from_a.txt", content="ok-a", session_id=token_a)
+                    pend_b2 = await call_tool("write_file", path="stale_b.txt", content="nope", session_id=token_b)
+                    aid_a = pend_a["structuredContent"]["id"]
+                    aid_b2 = pend_b2["structuredContent"]["id"]
+                    native("session.project", cid=cid, path="/app/tab-b", project="alpha")
+                    st_a = await call_tool("approval_status", id=aid_a, session_id=token_a)
+                    st_b2 = await call_tool("approval_status", id=aid_b2, session_id=token_b)
+                    self.assertEqual(st_a["structuredContent"]["status"], "pending")
+                    self.assertEqual(st_b2["structuredContent"]["status"], "stale")
+                    native("approvals.decide", id=aid_a, decision="cancel")
+
+                    # Clear binding back to inherit global default (None), then re-bind to beta & remove beta
+                    cleared = native("session.project", cid=cid, path="/app/tab-b", project=None)
+                    self.assertIsNone(cleared["project"])
+                    native("session.project", cid=cid, path="/app/tab-b", project="beta")
+                    await asyncio.to_thread(native, "projects.remove", projectId="beta")
+                    dash_after_rm = native("dashboard.get")
+                    sess_after_rm = {s["path"]: s for s in dash_after_rm["chatSessions"]}
+                    self.assertIsNone(sess_after_rm["/app/tab-b"]["project"])
+                    fallback_b = await call_tool("file_access_scope", session_id=token_b)
+                    self.assertFalse(fallback_b["isError"], fallback_b)
+                    self.assertEqual(json.loads(fallback_b["content"][0]["text"])["project"], "alpha")
+
+                    # Rebinding across tunnel restart preserves bound project
+                    store = Store(state / "control.sqlite3")
+                    store.sync_links("https://old-proj.example", {"link-old": "Gemini · 11111111"})
+                    t_rebind = store.chat_ticket("https://old-proj.example", "link-old", "/app/keep")["sessionToken"]
+                    store.set_chat_project("https://old-proj.example", "link-old", "/app/keep", "alpha")
+                    store.sync_links("https://new-proj.example", {"link-new": "Gemini · 22222222"})
+                    rebound = store.chat_ticket("https://new-proj.example", "link-new", "/app/keep", t_rebind)
+                    self.assertEqual(rebound["sessionToken"], t_rebind)
+                    self.assertEqual(rebound["project"], "alpha")
+
+            asyncio.run(exercise())

@@ -122,6 +122,11 @@ export async function setSessionMode(cid, path, mode) {
   return realApi.setSessionMode(cid, path, mode);
 }
 
+export async function setSessionProject(cid, path, project) {
+  if (!IS_LIVE) return (await ensureMock()).setSessionProject(cid, path, project);
+  return realApi.setSessionProject(cid, path, project);
+}
+
 export async function setLanguage(lang) {
   if (!IS_LIVE) {
     return {
